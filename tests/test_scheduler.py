@@ -36,6 +36,29 @@ class TestTaskScheduler:
         task = asyncio.run(self.scheduler.dequeue())
         assert self.scheduler.fail(task["id"])
 
+    def test_retry_preserves_task_id_and_reaches_terminal_failure(self):
+        import asyncio
+
+        original_id = self.scheduler.enqueue({"type": "test"})
+
+        first = asyncio.run(self.scheduler.dequeue())
+        assert first["id"] == original_id
+        assert self.scheduler.fail(original_id)
+
+        second = asyncio.run(self.scheduler.dequeue())
+        assert second["id"] == original_id
+        assert second["retries"] == 1
+        assert self.scheduler.fail(original_id)
+
+        third = asyncio.run(self.scheduler.dequeue())
+        assert third["id"] == original_id
+        assert third["retries"] == 2
+        assert not self.scheduler.fail(original_id)
+
+        assert asyncio.run(self.scheduler.dequeue()) is None
+        assert not self.scheduler.fail(original_id)
+        assert not self.scheduler.complete(original_id)
+
 # 2019-01-09T19:07:03 update
 
 # 2019-02-18T12:30:02 update
