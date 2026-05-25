@@ -4,7 +4,7 @@ import json
 import time
 import uuid
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 
 class AgentStatus(Enum):
@@ -21,6 +21,32 @@ class AgentRegistry:
         self.storage_backend = storage_backend
         self._agents: Dict[str, Dict[str, Any]] = {}
         self._index: Dict[str, List[str]] = {}
+        self._retirement_listeners: List[Callable[[str], Any]] = []
+        self._audit_events: List[Dict[str, Any]] = []
+
+    @property
+    def audit_events(self) -> List[Dict[str, Any]]:
+        """Return registry lifecycle audit records without exposing config payloads."""
+        return list(self._audit_events)
+
+    def add_retirement_listener(self, listener: Callable[[str], Any]) -> None:
+        """Register a scheduler/notifier callback for handler retirement events."""
+        if listener not in self._retirement_listeners:
+            self._retirement_listeners.append(listener)
+
+    def _record_audit(self, event: str, agent_id: str, reason: str) -> None:
+        self._audit_events.append(
+            {
+                "event": event,
+                "agent_id": agent_id,
+                "reason": reason,
+                "created_at": time.time(),
+            }
+        )
+
+    def _notify_retirement(self, agent_id: str) -> None:
+        for listener in list(self._retirement_listeners):
+            listener(agent_id)
 
     def register(self, name: str, agent_type: str, config: Optional[Dict] = None) -> str:
         agent_id = str(uuid.uuid4())
@@ -57,14 +83,30 @@ class AgentRegistry:
     def update_status(self, agent_id: str, status: AgentStatus) -> bool:
         if agent_id not in self._agents:
             return False
+        current = self._agents[agent_id]["status"]
+        if current == AgentStatus.TERMINATED.value and status != AgentStatus.TERMINATED:
+            self._record_audit(
+                "status_transition_rejected",
+                agent_id,
+                f"terminated handler cannot transition to {status.value}",
+            )
+            return False
         self._agents[agent_id]["status"] = status.value
         self._agents[agent_id]["updated_at"] = time.time()
+        if status == AgentStatus.TERMINATED:
+            self._notify_retirement(agent_id)
+            self._record_audit("handler_retired", agent_id, "terminated status propagated")
         return True
 
     def delete(self, agent_id: str) -> bool:
         if agent_id not in self._agents:
             return False
-        agent = self._agents.pop(agent_id)
+        agent = self._agents[agent_id]
+        agent["status"] = AgentStatus.TERMINATED.value
+        agent["updated_at"] = time.time()
+        self._notify_retirement(agent_id)
+        self._record_audit("handler_retired", agent_id, "delete propagated before removal")
+        self._agents.pop(agent_id)
         group = agent["type"].split(".")[0]
         if group in self._index and agent_id in self._index[group]:
             self._index[group].remove(agent_id)

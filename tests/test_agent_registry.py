@@ -48,6 +48,27 @@ class TestAgentRegistry:
     def test_delete_nonexistent_agent(self):
         assert not self.registry.delete("nonexistent-id")
 
+    def test_retired_handler_propagates_to_scheduler_and_audit(self):
+        from src.orchestrator.scheduler import TaskScheduler
+
+        scheduler = TaskScheduler()
+        agent_id = self.registry.register("retiring-agent", "worker.processor")
+        self.registry.add_retirement_listener(scheduler.retire_handler)
+
+        queued_task_id = scheduler.enqueue({"type": "work", "agent_id": agent_id})
+        scheduled_task_id = scheduler.schedule({"type": "later", "agent_id": agent_id}, delay=60)
+        assert queued_task_id
+        assert scheduled_task_id
+
+        assert self.registry.update_status(agent_id, AgentStatus.TERMINATED)
+
+        assert scheduler.retire_handler(agent_id) == 0
+        assert scheduler.enqueue({"type": "stale", "agent_id": agent_id}) == ""
+        assert not self.registry.update_status(agent_id, AgentStatus.RUNNING)
+        assert any(event["event"] == "handler_retired" for event in scheduler.audit_events)
+        assert any(event["event"] == "handler_retired" for event in self.registry.audit_events)
+        assert any(event["event"] == "status_transition_rejected" for event in self.registry.audit_events)
+
 # 2019-01-23T10:28:57 update
 
 # 2019-01-28T18:15:57 update

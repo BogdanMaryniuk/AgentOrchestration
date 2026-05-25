@@ -33,11 +33,25 @@ class PriorityQueue:
 class TaskScheduler:
     def __init__(self):
         self._queues: Dict[str, PriorityQueue] = {}
-        self._scheduled: Dict[str, float] = {}
+        self._scheduled: Dict[str, Dict] = {}
+        self._scheduled_times: Dict[str, float] = {}
         self._in_flight: Dict[str, Dict] = {}
+        self._retired_handlers = set()
+        self._audit_events = []
         self._max_retries = 3
 
     def enqueue(self, task: Dict, queue: str = "default", priority: int = 0) -> str:
+        handler_id = task.get("handler_id") or task.get("agent_id")
+        if handler_id in self._retired_handlers:
+            self._audit_events.append(
+                {
+                    "event": "enqueue_rejected",
+                    "handler_id": handler_id,
+                    "reason": "handler retired",
+                    "created_at": time.time(),
+                }
+            )
+            return ""
         task_id = str(uuid4())
         task["id"] = task_id
         task["enqueued_at"] = time.time()
@@ -49,18 +63,34 @@ class TaskScheduler:
         return task_id
 
     def schedule(self, task: Dict, delay: float, queue: str = "default", priority: int = 0) -> str:
+        handler_id = task.get("handler_id") or task.get("agent_id")
+        if handler_id in self._retired_handlers:
+            self._audit_events.append(
+                {
+                    "event": "schedule_rejected",
+                    "handler_id": handler_id,
+                    "reason": "handler retired",
+                    "created_at": time.time(),
+                }
+            )
+            return ""
         task_id = str(uuid4())
         task["id"] = task_id
-        self._scheduled[task_id] = time.time() + delay
+        task["queue"] = queue
+        task["priority"] = priority
+        task["retries"] = 0
+        self._scheduled[task_id] = task
+        self._scheduled_times[task_id] = time.time() + delay
         return task_id
 
     async def dequeue(self, queue: str = "default", timeout: float = 1.0) -> Optional[Dict]:
         now = time.time()
-        expired = [tid for tid, t in self._scheduled.items() if t <= now]
+        expired = [tid for tid, t in self._scheduled_times.items() if t <= now]
         for tid in expired:
-            task = self._scheduled.pop(tid)
+            task = self._scheduled.pop(tid, None)
+            self._scheduled_times.pop(tid, None)
             if task:
-                self.enqueue(task, queue)
+                self.enqueue(task, task.get("queue", queue), task.get("priority", 0))
 
         if queue in self._queues and len(self._queues[queue]) > 0:
             task = self._queues[queue].pop()
@@ -77,9 +107,41 @@ class TaskScheduler:
         if task:
             task["retries"] += 1
             if task["retries"] < self._max_retries:
-                self.enqueue(task, queue, priority=task.get("priority", 0))
-                return True
+                return bool(self.enqueue(task, queue, priority=task.get("priority", 0)))
         return False
+
+    @property
+    def audit_events(self):
+        return list(self._audit_events)
+
+    def retire_handler(self, handler_id: str) -> int:
+        """Reject future work for a retired handler and purge queued/scheduled tasks."""
+        self._retired_handlers.add(handler_id)
+        removed = 0
+        for queue_name, queue in list(self._queues.items()):
+            kept = []
+            for item in queue._queue:
+                task = item[2]
+                if task.get("handler_id") == handler_id or task.get("agent_id") == handler_id:
+                    removed += 1
+                    continue
+                kept.append(item)
+            queue._queue = kept
+            heapq.heapify(queue._queue)
+        for task_id, task in list(self._scheduled.items()):
+            if task.get("handler_id") == handler_id or task.get("agent_id") == handler_id:
+                self._scheduled.pop(task_id, None)
+                self._scheduled_times.pop(task_id, None)
+                removed += 1
+        self._audit_events.append(
+            {
+                "event": "handler_retired",
+                "handler_id": handler_id,
+                "removed_tasks": removed,
+                "created_at": time.time(),
+            }
+        )
+        return removed
 
 # 2019-04-25T08:37:12 update
 
