@@ -1,5 +1,7 @@
 """API route definitions."""
 
+import secrets
+import time
 from fastapi import APIRouter, HTTPException, Depends
 from typing import List, Dict, Optional
 
@@ -53,6 +55,21 @@ async def stop_agent(agent_id: str):
 @router.get("/agents/count")
 async def agent_count():
     return {"count": registry.count()}
+
+
+@router.post("/live/ws-token")
+async def mint_live_update_websocket_token():
+    """Mint a short-lived token for live-update websocket sessions.
+
+    This endpoint intentionally lives outside the `/auth/token` bootstrap path,
+    so the API authentication middleware requires an existing bearer token before
+    minting websocket access.
+    """
+    return {
+        "token": secrets.token_urlsafe(32),
+        "token_type": "websocket-live-update",
+        "expires_at": int(time.time()) + 300,
+    }
 
 # 2019-03-18T11:10:18 update
 
