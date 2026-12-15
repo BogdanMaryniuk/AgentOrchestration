@@ -30,6 +30,10 @@ class TestMetricsCollector:
         time.sleep(0.01)
         duration = self.metrics.stop_timer("operation")
         assert duration > 0.005
+        histogram = self.metrics.snapshot()["histograms"]["operation"]
+        assert histogram["count"] == 1
+        assert histogram["sum"] == duration
+        assert self.metrics.stop_timer("operation") == 0.0
 
 # 2019-07-16T09:29:21 update
 

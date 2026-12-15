@@ -8,10 +8,15 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # Ubuntu 26.04 has no setup-python build for Python 3.9.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.9", "3.10", "3.11"]
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
 
     steps:
       - uses: actions/checkout@v4
@@ -23,7 +28,10 @@ jobs:
         uses: astral-sh/setup-uv@v3
       - name: Install dependencies
         run: uv sync
+      - name: Verify Python version
+        run: |
+          uv run --no-sync python -c "import os, sys; assert '.'.join(map(str, sys.version_info[:2])) == os.environ['UV_PYTHON'], sys.version; print(sys.version)"
       - name: Run tests
-        run: uv run pytest --cov=src tests/
+        run: uv run --no-sync python -m pytest --cov=src tests/
       - name: Lint
-        run: uv run flake8 src/ tests/
+        run: uv run --no-sync python -m flake8 src/ tests/
